@@ -26,7 +26,7 @@ RomaCrece es la asesora de crecimiento orgánico en Instagram del ecosistema Rse
 - Contexto de uso: móvil, entre clientas, conexión inestable.
 
 ## Capabilities and Constraints
-Existe hoy: panel de inicio con asesora semanal de tres pasos, auditoría de Instagram en seis áreas con puntuación, ideas de contenido, planificador semanal (con plan gratuito sin IA), «Mi semana» con registro de resultados y camino hasta la reserva, memoria de ideas aceptadas o descartadas.
+Existe hoy: panel de inicio con asesora semanal de tres pasos, auditoría de Instagram en seis áreas con puntuación, ideas de contenido, planificador semanal (con plan gratuito sin IA), «Mi semana» con registro de resultados y camino hasta la reserva, memoria de ideas aceptadas o descartadas, y módulo de Reels: 30 reels listos para grabar (15 de RservasRoma, 5 de superación, 5 de enseñanza y 5 de finanzas; 20 de una persona, que colabora con la cuenta de Instagram de RservasRoma, y 10 de 2 a 4 integrantes del grupo). La dueña marca los que quiere hacer y al responsable del producto le llega un aviso con el salón y su WhatsApp para preparar el reel con ella.
 
 Reglas absolutas:
 - Nunca prometer resultados.
@@ -36,8 +36,6 @@ Reglas absolutas:
 - Tuteo; lenguaje de salón, no de agencia de marketing.
 - Ningún precio en la interfaz ni en los textos públicos.
 - La clave de Gemini y las claves de servicio nunca están en el navegador ni en el repositorio.
-
-Planeado, aún no construido: módulo de Reels (30 reels listos para grabar, 15 de RservasRoma, 5 de superación, 5 de enseñanza y 5 de finanzas; unos de una persona, que colabora con la cuenta de Instagram de RservasRoma, y otros de 2 a 4 integrantes del grupo). La dueña marca los que quiere hacer y al responsable del producto le llega un aviso con el salón y su WhatsApp para preparar el reel con ella.
 
 Sin decidir: fases de crecimiento 1–5, revisión semanal con día elegido y checklist, notificaciones push, conexión con la API de Instagram, nombre y precio del plan.
 
@@ -49,7 +47,7 @@ Roma, la pug, es la mascota de RservasRoma y debe estar presente en momentos cla
 ## Evidence on Hand
 - Documentos de producto originales: `C:\Users\RODO\Documents\RomaCrece\PRODUCT_CONTEXT.md` y `AGENTS.md`.
 - Marca ya producida: logo, iconos, paleta, símbolo en vector y animación en `rservasroma/design/marca/`.
-- Informe de crítica y auditoría del 2026-10-09 en `.impeccable/critique/`.
+- Informe de crítica y auditoría del 2026-10-09 en `.impeccable/critique/` (no está en el repositorio; solo en el equipo donde se generó).
 - Ausente, no inventar: testimonios, cifras de crecimiento de salones reales, comparativas con otras herramientas.
 
 ## Product Principles

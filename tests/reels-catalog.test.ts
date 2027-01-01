@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { REELS, REELS_CATALOG_VERSION, type ReelEntry } from "../app/reels-catalog.ts";
 
-const RSERVASROMA_DIR = "C:\\Users\\RODO\\Documents\\ClientesRservas\\rservasroma";
+// Carpeta de la app base en el equipo (PC o Mac). RSERVASROMA_DIR permite indicar otra.
+const RSERVASROMA_DIR = process.env.RSERVASROMA_DIR ?? join(homedir(), "Documents", "ClientesRservas", "rservasroma");
+const SIN_RSERVASROMA = existsSync(RSERVASROMA_DIR) ? false : `no se encuentra la carpeta de rservasroma (${RSERVASROMA_DIR})`;
 const MAX_WORDS = { 15: 41, 20: 55, 25: 69, 30: 83 } as const;
 const GROUP_LETTERS = ["A", "B", "C", "D"];
 
@@ -167,14 +170,16 @@ test("caption: primera línea distinta del gancho; los solo mencionan {cuenta_ro
   }
 });
 
-test("los reels de rservasroma traen featureRefs que existen en disco; los demás no", () => {
-  assert.ok(existsSync(RSERVASROMA_DIR), "no se encuentra la carpeta de rservasroma");
+test("solo los reels de rservasroma traen featureRefs", () => {
   for (const r of REELS) {
-    if (r.category !== "rservasroma") {
-      assert.equal(r.featureRefs, undefined, `${r.id}: featureRefs solo en rservasroma`);
-      continue;
-    }
-    assert.ok(r.featureRefs && r.featureRefs.length > 0, `${r.id}: sin featureRefs`);
-    for (const ref of r.featureRefs) assert.ok(existsSync(resolve(RSERVASROMA_DIR, ref)), `${r.id}: no existe ${ref}`);
+    if (r.category !== "rservasroma") assert.equal(r.featureRefs, undefined, `${r.id}: featureRefs solo en rservasroma`);
+    else assert.ok(r.featureRefs && r.featureRefs.length > 0, `${r.id}: sin featureRefs`);
+  }
+});
+
+// Necesita la carpeta de rservasroma en el equipo; donde no está (CI) se salta con aviso.
+test("los featureRefs de rservasroma existen en disco", { skip: SIN_RSERVASROMA }, () => {
+  for (const r of REELS) {
+    for (const ref of r.featureRefs ?? []) assert.ok(existsSync(resolve(RSERVASROMA_DIR, ref)), `${r.id}: no existe ${ref}`);
   }
 });
