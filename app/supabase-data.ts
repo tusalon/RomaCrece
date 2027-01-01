@@ -1,6 +1,7 @@
 import type { User } from "@supabase/supabase-js";
 import { normalizeAuditAnswers, weekStartFromOffset, type RomaCreceData } from "./audit-model";
 import { supabase } from "./supabase";
+import { dedupeById } from "./sync-merge.ts";
 
 type BusinessRow = RomaCreceData["business"] & { id: string };
 
@@ -122,27 +123,44 @@ export async function loadCloudData(user: User): Promise<RomaCreceData | null> {
   } as RomaCreceData;
 }
 
-/** Borra de la nube lo que la usuaria ya quitó, sin tocar lo que sigue existiendo. */
-async function removeMissing(table: "content_ideas" | "planned_content", businessId: string, keepIds: number[]) {
-  if (!supabase) return;
-  let query = supabase.from(table).delete().eq("business_id", businessId);
-  const ids = keepIds.filter((id) => Number.isFinite(id));
-  if (ids.length) query = query.not("client_id", "in", `(${ids.join(",")})`);
-  const { error } = await query;
-  if (error) throw error;
-}
-
-export async function saveCloudData(user: User, data: RomaCreceData): Promise<void> {
+/**
+ * Guarda los datos en la nube. Nunca borra «lo que no está en este dispositivo»: solo las
+ * publicaciones cuyo id llega en deletedPlannedIds (las que la usuaria borró aquí). Así un
+ * dispositivo con datos viejos, o un guardado que se cruza con otro, no elimina nada ajeno.
+ */
+export async function saveCloudData(user: User, data: RomaCreceData, deletedPlannedIds: number[] = []): Promise<void> {
   if (!supabase) return;
 
-  const { data: business, error: businessError } = await supabase
+  // El salón de la usuaria es siempre el mismo aunque cambie su @ de Instagram: se actualiza
+  // su fila en vez de crear otra (antes el historial quedaba colgando de la fila antigua).
+  const { data: existing, error: existingError } = await supabase
     .from("businesses")
-    .upsert({ owner_id: user.id, ...data.business, updated_at: new Date().toISOString() }, { onConflict: "owner_id,instagram" })
     .select("id")
-    .single();
+    .eq("owner_id", user.id)
+    .order("updated_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (existingError) throw existingError;
 
-  if (businessError) throw businessError;
-  const businessId = business.id;
+  let businessId: string;
+  const businessRow = { owner_id: user.id, ...data.business, updated_at: new Date().toISOString() };
+  const updated = existing
+    ? await supabase.from("businesses").update(businessRow).eq("id", existing.id).select("id").single()
+    : null;
+  if (updated && !updated.error) {
+    businessId = updated.data.id;
+  } else if (updated && updated.error.code !== "23505") {
+    throw updated.error;
+  } else {
+    // Primera vez, o ya tenía otra fila con ese mismo Instagram.
+    const { data: business, error: businessError } = await supabase
+      .from("businesses")
+      .upsert(businessRow, { onConflict: "owner_id,instagram" })
+      .select("id")
+      .single();
+    if (businessError) throw businessError;
+    businessId = business.id;
+  }
 
   const { data: latestAudit, error: latestAuditError } = await supabase
     .from("audit_snapshots")
@@ -152,7 +170,11 @@ export async function saveCloudData(user: User, data: RomaCreceData): Promise<vo
     .limit(1)
     .maybeSingle();
   if (latestAuditError) throw latestAuditError;
-  if (latestAudit?.audited_at !== data.audit.createdAt) {
+  // Se comparan como fechas: la nube devuelve «+00:00» y el dispositivo escribe «Z». Solo se
+  // guarda una auditoría más nueva que la última: un dispositivo atrasado no añade copias viejas.
+  const sameAudit = latestAudit?.audited_at
+    && Date.parse(latestAudit.audited_at) >= Date.parse(data.audit.createdAt);
+  if (!sameAudit) {
     const { error: auditError } = await supabase.from("audit_snapshots").insert({
       business_id: businessId,
       owner_id: user.id,
@@ -165,11 +187,13 @@ export async function saveCloudData(user: User, data: RomaCreceData): Promise<vo
     if (auditError) throw auditError;
   }
 
-  // Se guarda primero (upsert por client_id) y solo después se borra lo que ya no existe.
-  // Antes se borraba todo y se volvía a insertar: si la red fallaba entre los dos pasos,
-  // la nube se quedaba sin ideas.
-  if (data.ideas?.length) {
-    const { error } = await supabase.from("content_ideas").upsert(data.ideas.map((idea) => ({
+  // Los ids repetidos se quitan antes de enviar: dos filas iguales en un mismo envío hacen
+  // fallar el guardado entero. Las ideas no se borran nunca (no hay botón para ello).
+  const ideas = dedupeById(data.ideas);
+  const plannedItems = dedupeById(data.plannedItems);
+
+  if (ideas.length) {
+    const { error } = await supabase.from("content_ideas").upsert(ideas.map((idea) => ({
       business_id: businessId,
       owner_id: user.id,
       client_id: idea.id,
@@ -190,10 +214,8 @@ export async function saveCloudData(user: User, data: RomaCreceData): Promise<vo
     })), { onConflict: "business_id,client_id" });
     if (error) throw error;
   }
-  await removeMissing("content_ideas", businessId, (data.ideas ?? []).map((idea) => idea.id));
-
-  if (data.plannedItems?.length) {
-    const { error } = await supabase.from("planned_content").upsert(data.plannedItems.map((item) => ({
+  if (plannedItems.length) {
+    const { error } = await supabase.from("planned_content").upsert(plannedItems.map((item) => ({
       business_id: businessId,
       owner_id: user.id,
       client_id: item.id,
@@ -209,7 +231,12 @@ export async function saveCloudData(user: User, data: RomaCreceData): Promise<vo
     })), { onConflict: "business_id,client_id" });
     if (error) throw error;
   }
-  await removeMissing("planned_content", businessId, (data.plannedItems ?? []).map((item) => item.id));
+  const keptIds = new Set(plannedItems.map((item) => item.id));
+  const idsToDelete = deletedPlannedIds.filter((id) => Number.isFinite(id) && !keptIds.has(id));
+  if (idsToDelete.length) {
+    const { error } = await supabase.from("planned_content").delete().eq("business_id", businessId).in("client_id", idsToDelete);
+    if (error) throw error;
+  }
 
   if (data.weeklyMetrics?.length) {
     const { error } = await supabase.from("weekly_metrics").upsert(data.weeklyMetrics.map((item) => ({

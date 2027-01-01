@@ -10,6 +10,8 @@ const allowedOrigins = new Set([
 ]);
 
 const MAX_FAILURES = 8;
+// Tope por usuario sumando todas las direcciones: frena a quien reparte los intentos entre muchas.
+const MAX_USER_ATTEMPTS = 40;
 const LOCK_MINUTES = 15;
 const FAKE_PASSWORD_HASH = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
@@ -28,9 +30,9 @@ function json(request: Request, body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: responseHeaders(request) });
 }
 
-async function identifierHash(request: Request, username: string) {
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const address = request.headers.get("cf-connecting-ip") ?? forwarded ?? "unknown";
+async function identifierHash(request: Request | null, username: string) {
+  const forwarded = request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const address = request ? request.headers.get("cf-connecting-ip") ?? forwarded ?? "unknown" : "*";
   const bytes = new TextEncoder().encode(`${address}|${username}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -62,31 +64,31 @@ Deno.serve(async (request: Request) => {
 
   const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const attemptId = await identifierHash(request, username);
-  const now = new Date();
-  const { data: attempt } = await admin
-    .from("romacrece_login_attempts")
-    .select("failure_count,first_failed_at,locked_until")
-    .eq("identifier_hash", attemptId)
-    .maybeSingle();
+  const userAttemptId = await identifierHash(null, username);
 
-  if (attempt?.locked_until && new Date(attempt.locked_until).getTime() > now.getTime()) {
+  // Cada intento se anota ANTES de comprobar la contraseña, con una función atómica: muchas
+  // peticiones a la vez ya no leen el mismo contador y pasan todas. Un acceso correcto borra
+  // el contador de esta dirección más abajo.
+  const mayTry = async (identifier: string, max: number) => {
+    const { data, error } = await admin.rpc("romacrece_login_attempt", {
+      p_identifier: identifier,
+      p_max: max,
+      p_lock_minutes: LOCK_MINUTES,
+    });
+    if (error) {
+      // Si el contador falla no se deja a todos los salones sin entrar, pero queda anotado.
+      console.error("romacrece_login_attempt falló: el límite de intentos NO se está aplicando", error);
+      return true;
+    }
+    return data !== false;
+  };
+  // Una dirección ya bloqueada no sigue sumando al tope por usuario: así una sola dirección
+  // no puede dejar al salón sin entrar.
+  const addressMayTry = await mayTry(attemptId, MAX_FAILURES);
+  const userMayTry = addressMayTry && await mayTry(userAttemptId, MAX_USER_ATTEMPTS);
+  if (!addressMayTry || !userMayTry) {
     return json(request, { error: "Espera unos minutos antes de intentarlo otra vez.", code: "too_many_attempts" }, 429);
   }
-
-  const recordFailure = async () => {
-    const windowStart = now.getTime() - LOCK_MINUTES * 60_000;
-    const withinWindow = attempt?.first_failed_at && new Date(attempt.first_failed_at).getTime() >= windowStart;
-    const failureCount = withinWindow ? Number(attempt.failure_count ?? 0) + 1 : 1;
-    await admin.from("romacrece_login_attempts").upsert({
-      identifier_hash: attemptId,
-      failure_count: failureCount,
-      first_failed_at: withinWindow ? attempt.first_failed_at : now.toISOString(),
-      locked_until: failureCount >= MAX_FAILURES
-        ? new Date(now.getTime() + LOCK_MINUTES * 60_000).toISOString()
-        : null,
-      updated_at: now.toISOString(),
-    });
-  };
 
   const { data: business, error: businessError } = await admin
     .from("negocios")
@@ -100,8 +102,9 @@ Deno.serve(async (request: Request) => {
     ? await bcrypt.compare(password, business.password_hash)
     : await bcrypt.compare(password, FAKE_PASSWORD_HASH);
 
-  if (!business || !passwordMatches) {
-    await recordFailure();
+  // Un salón sin contraseña definida no puede entrar: antes se comparaba con el hash de relleno
+  // y, si coincidía, se aceptaba.
+  if (!business?.password_hash || !passwordMatches) {
     return json(request, { error: "Usuario o contraseña incorrectos.", code: "invalid_credentials" }, 401);
   }
 
@@ -118,7 +121,7 @@ Deno.serve(async (request: Request) => {
 
   const access = evaluateSubscription(subscription);
   if (!access.allowed) {
-    await admin.from("romacrece_login_attempts").delete().eq("identifier_hash", attemptId);
+    await admin.from("romacrece_login_attempts").delete().in("identifier_hash", [attemptId, userAttemptId]);
     return json(request, {
       error: access.reason === "expired" ? "Tu mensualidad está vencida." : "Tu mensualidad no está activa.",
       code: access.reason === "expired" ? "subscription_expired" : "subscription_inactive",
@@ -169,7 +172,7 @@ Deno.serve(async (request: Request) => {
     auth_user_id: link.user.id,
     negocio_id: business.id,
     negocio_slug: business.slug,
-    updated_at: now.toISOString(),
+    updated_at: new Date().toISOString(),
   }, { onConflict: "negocio_id" });
 
   if (linkMembershipError) {
@@ -177,7 +180,7 @@ Deno.serve(async (request: Request) => {
     return json(request, { error: "No pudimos vincular tu negocio.", code: "access_unavailable" }, 503);
   }
 
-  await admin.from("romacrece_login_attempts").delete().eq("identifier_hash", attemptId);
+  await admin.from("romacrece_login_attempts").delete().in("identifier_hash", [attemptId, userAttemptId]);
   return json(request, {
     tokenHash: link.properties.hashed_token,
     businessName: business.nombre,

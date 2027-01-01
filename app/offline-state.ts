@@ -119,3 +119,80 @@ export function isNetworkError(error: unknown, online: boolean | undefined = typ
   const text = `${(error as { name?: string }).name ?? ""} ${(error as { message?: string }).message ?? ""}`;
   return error instanceof TypeError || /failed to fetch|networkerror|network request failed|load failed|fetch failed|timeout|timed out|offline/i.test(text);
 }
+
+/**
+ * De quién son los datos guardados en este dispositivo. Un teléfono puede pasar de un salón
+ * a otro (sesión caducada, teléfono compartido): lo guardado solo vale para su dueña.
+ */
+export const DATA_OWNER_KEY = "romacrece:data-owner:v1";
+
+export function writeDataOwner(userId: string, storage: StorageLike | null = defaultStorage()) {
+  try {
+    storage?.setItem(DATA_OWNER_KEY, userId);
+  } catch {
+    // sin almacenamiento: no hay datos locales que proteger
+  }
+}
+
+export function readDataOwner(storage: StorageLike | null = defaultStorage()): string | null {
+  try {
+    return storage?.getItem(DATA_OWNER_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ¿Se pueden usar los datos locales para esta usuaria?
+ *  - con dueña anotada: solo si es ella;
+ *  - sin dueña anotada (datos de una versión anterior): solo si la marca de «cambios sin
+ *    enviar» es suya. Si no, manda la nube: lo que ya se sincronizó está allí.
+ */
+export function localDataBelongsTo(userId: string, storage: StorageLike | null = defaultStorage()): boolean {
+  const owner = readDataOwner(storage);
+  if (owner) return owner === userId;
+  return hasPendingSync(userId, storage);
+}
+
+/**
+ * Publicaciones del planificador que la usuaria borró y todavía hay que quitar de la nube.
+ * Se borran por su id, nunca «todo lo que no tengo»: así un dispositivo con datos viejos
+ * no elimina lo creado en otro.
+ */
+export const DELETED_PLANNED_KEY = "romacrece:deleted-planned:v1";
+
+type DeletedPlanned = { userId: string; ids: number[] };
+
+export function readDeletedPlanned(userId: string, storage: StorageLike | null = defaultStorage()): number[] {
+  try {
+    const raw = storage?.getItem(DELETED_PLANNED_KEY);
+    if (!raw) return [];
+    const entry = JSON.parse(raw) as Partial<DeletedPlanned>;
+    if (entry.userId !== userId || !Array.isArray(entry.ids)) return [];
+    return entry.ids.filter((id) => Number.isFinite(id));
+  } catch {
+    return [];
+  }
+}
+
+export function addDeletedPlanned(userId: string, ids: number[], storage: StorageLike | null = defaultStorage()) {
+  if (!ids.length) return;
+  try {
+    const next = Array.from(new Set([...readDeletedPlanned(userId, storage), ...ids]));
+    storage?.setItem(DELETED_PLANNED_KEY, JSON.stringify({ userId, ids: next } satisfies DeletedPlanned));
+  } catch {
+    // sin almacenamiento: el borrado se pierde al recargar, pero nunca borra de más
+  }
+}
+
+/** Quita de la lista los borrados que ya llegaron a la nube (los nuevos siguen pendientes). */
+export function forgetDeletedPlanned(userId: string, sentIds: number[], storage: StorageLike | null = defaultStorage()) {
+  try {
+    const sent = new Set(sentIds);
+    const rest = readDeletedPlanned(userId, storage).filter((id) => !sent.has(id));
+    if (rest.length) storage?.setItem(DELETED_PLANNED_KEY, JSON.stringify({ userId, ids: rest } satisfies DeletedPlanned));
+    else storage?.removeItem(DELETED_PLANNED_KEY);
+  } catch {
+    // nada que limpiar
+  }
+}
