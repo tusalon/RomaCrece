@@ -95,6 +95,25 @@ Deno.serve(async (request: Request) => {
     );
     if (error) return json(request, { error: "No pudimos guardar tu elección. Inténtalo otra vez.", code: "save_failed" }, 500);
 
+    // La nota se escribe después de marcar el reel, así que llega en un segundo envío: se
+    // guarda en la fila que ya existe y se vuelve a avisar para que el aviso la incluya.
+    const withNote = picks.filter((pick) => pick.note);
+    if (withNote.length) {
+      const { data: existingRows, error: existingError } = await admin.from("romacrece_reel_picks")
+        .select("id,reel_id,note")
+        .eq("negocio_id", membership.negocio_id)
+        .in("reel_id", withNote.map((pick) => pick.reelId));
+      if (existingError) return json(request, { error: "No pudimos guardar tu nota. Inténtalo otra vez.", code: "save_failed" }, 500);
+      for (const row of existingRows ?? []) {
+        const note = withNote.find((pick) => pick.reelId === row.reel_id)?.note ?? null;
+        if (!note || note === row.note) continue;
+        const { error: noteError } = await admin.from("romacrece_reel_picks")
+          .update({ note, notified_at: null })
+          .eq("id", row.id);
+        if (noteError) return json(request, { error: "No pudimos guardar tu nota. Inténtalo otra vez.", code: "save_failed" }, 500);
+      }
+    }
+
     const { data: pending } = await admin.from("romacrece_reel_picks").select("id,reel_title,note")
       .eq("negocio_id", membership.negocio_id).is("notified_at", null);
     const topic = Deno.env.get("NTFY_REELS_TOPIC");

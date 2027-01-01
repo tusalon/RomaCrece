@@ -53,14 +53,23 @@ import {
 } from "lucide-react";
 import { Dialog } from "./dialog";
 import {
+  DELETED_PLANNED_KEY,
+  addDeletedPlanned,
   clearAccessCache,
   clearPendingSync,
+  forgetDeletedPlanned,
   hasPendingSync,
   isNetworkError,
+  localDataBelongsTo,
   markPendingSync,
   readAccessCache,
+  readDataOwner,
+  readDeletedPlanned,
   writeAccessCache,
+  writeDataOwner,
 } from "./offline-state";
+import { REELS_STATE_KEY, hasPendingReels, readReelsState } from "./reels-picks";
+import { mergePendingData } from "./sync-merge";
 import {
   STORAGE_KEY,
   buildWeeklyAdvisor,
@@ -90,6 +99,8 @@ import { loadCloudData, saveCloudData } from "./supabase-data";
 import { isSupabaseConfigured, supabase } from "./supabase";
 
 type View = "inicio" | "auditoria" | "ideas" | "planificador" | "resultados";
+/** Datos nuevos, o una función que los calcula a partir de los actuales (para lo que llega tras una espera). */
+type DataUpdate = RomaCreceData | ((current: RomaCreceData) => RomaCreceData);
 
 const navItems = [
   { id: "inicio" as View, label: "Inicio", icon: LayoutDashboard },
@@ -260,7 +271,7 @@ function AccessBlocked({
   );
 }
 
-function Onboarding({ initialData, onComplete }: { initialData?: RomaCreceData; onComplete: (data: RomaCreceData) => void }) {
+function Onboarding({ initialData, onComplete, onCancel }: { initialData?: RomaCreceData; onComplete: (data: RomaCreceData) => void; onCancel?: () => void }) {
   const [savedDraft] = useState<AuditDraft | null>(() => initialData ? null : loadAuditDraft());
   const [step, setStep] = useState<1 | 2 | 3 | 4>(initialData ? 2 : savedDraft?.step ?? 1);
   const [business, setBusiness] = useState(initialData?.business ?? savedDraft?.business ?? emptyBusiness);
@@ -334,6 +345,9 @@ function Onboarding({ initialData, onComplete }: { initialData?: RomaCreceData; 
             <span className={step >= 3 ? "active" : ""}>3</span><i className={step >= 4 ? "active" : ""} />
             <span className={step >= 4 ? "active" : ""}>4</span>
           </div>
+          {initialData && onCancel && (
+            <button className="secondary-button" type="button" style={{ marginBottom: 14 }} onClick={onCancel}><ChevronLeft size={17} /> Cancelar y volver sin cambios</button>
+          )}
           {!initialData && <div className="draft-note"><CheckCircle2 size={14} /> Tus respuestas se guardan en este dispositivo mientras completas la auditoría.</div>}
           <div className="onboarding-heading">
             <span>PASO {step} DE 4</span>
@@ -714,7 +728,7 @@ function greeting(hour = new Date().getHours()) {
   return hour < 12 ? "Buenos días" : hour < 19 ? "Buenas tardes" : "Buenas noches";
 }
 
-function HomeView({ data, onNavigate, onUpdate }: { data: RomaCreceData; onNavigate: (view: View) => void; onUpdate: (data: RomaCreceData) => void }) {
+function HomeView({ data, onNavigate, onUpdate }: { data: RomaCreceData; onNavigate: (view: View) => void; onUpdate: (update: DataUpdate, deletedPlannedIds?: number[]) => void }) {
   const weeklyMetrics = [...(data.weeklyMetrics ?? [])].sort((a, b) => a.weekStart.localeCompare(b.weekStart));
   const latest = weeklyMetrics.at(-1);
   const previous = weeklyMetrics.at(-2);
@@ -980,7 +994,7 @@ function ViewIntro({
   );
 }
 
-function AuditView({ data, onEdit, onNavigate, onUpdate }: { data: RomaCreceData; onEdit: () => void; onNavigate: (view: View) => void; onUpdate: (data: RomaCreceData) => void }) {
+function AuditView({ data, onEdit, onNavigate, onUpdate }: { data: RomaCreceData; onEdit: () => void; onNavigate: (view: View) => void; onUpdate: (update: DataUpdate, deletedPlannedIds?: number[]) => void }) {
   const [analysis, setAnalysis] = useState(data.aiAnalysis);
   const [aiState, setAiState] = useState<"idle" | "loading" | "error">("idle");
   const [aiError, setAiError] = useState("");
@@ -991,7 +1005,8 @@ function AuditView({ data, onEdit, onNavigate, onUpdate }: { data: RomaCreceData
     try {
       const result = await generateAiAnalysis(data);
       setAnalysis(result.analysis);
-      onUpdate({ ...data, aiAnalysis: result.analysis });
+      // La respuesta tarda: se aplica sobre los datos de ahora, no sobre los de cuando se pidió.
+      onUpdate((current) => ({ ...current, aiAnalysis: result.analysis }));
       setAiState("idle");
     } catch (error) {
       console.error("No se pudo generar el análisis con Gemini", error);
@@ -1359,7 +1374,7 @@ function IdeaModal({
   );
 }
 
-function IdeasView({ data, onPlan, onUpdate }: { data: RomaCreceData; onPlan: (idea: ContentIdea) => void; onUpdate: (data: RomaCreceData) => void }) {
+function IdeasView({ data, onPlan, onUpdate }: { data: RomaCreceData; onPlan: (idea: ContentIdea) => void; onUpdate: (update: DataUpdate, deletedPlannedIds?: number[]) => void }) {
   const [goal, setGoal] = useState<ContentIdea["goal"]>("Atraer");
   const [format, setFormat] = useState<"Todos" | ContentIdea["format"]>("Todos");
   const [isGenerating, setIsGenerating] = useState(false);
@@ -1381,7 +1396,8 @@ function IdeasView({ data, onPlan, onUpdate }: { data: RomaCreceData; onPlan: (i
     setGenerationError("");
     try {
       const result = await generateAiContent(goal, count);
-      updateIdeas([...result.ideas, ...ideas]);
+      // La respuesta tarda: se añade a los datos de ahora, no a los de cuando se pidió.
+      onUpdate((current) => ({ ...current, ideas: [...result.ideas, ...(current.ideas ?? [])] }));
       setMemorySignals(result.memorySignals);
     } catch (error) {
       console.error("No se pudo generar contenido con Gemini", error);
@@ -1576,7 +1592,7 @@ function getCalendarWeek(offset: number) {
   return { days, label: `${format.format(monday)} – ${format.format(sunday)}`, weekStart: toLocalDateKey(monday) };
 }
 
-function PlannerView({ data, onUpdate }: { data: RomaCreceData; onUpdate: (data: RomaCreceData) => void }) {
+function PlannerView({ data, onUpdate }: { data: RomaCreceData; onUpdate: (update: DataUpdate, deletedPlannedIds?: number[]) => void }) {
   const [weekOffset, setWeekOffset] = useState(0);
   const [showAdd, setShowAdd] = useState(false);
   const [showAutoPlan, setShowAutoPlan] = useState(false);
@@ -1902,7 +1918,7 @@ function PlannerView({ data, onUpdate }: { data: RomaCreceData; onUpdate: (data:
             <div className="planner-modal-actions">
               {editingId !== null && (
                 <button className="delete-button" onClick={() => {
-                  onUpdate({ ...data, plannedItems: plannedItems.filter((item) => item.id !== editingId) });
+                  onUpdate({ ...data, plannedItems: plannedItems.filter((item) => item.id !== editingId) }, editingId === null ? [] : [editingId]);
                   setShowAdd(false);
                 }}>Eliminar</button>
               )}
@@ -1958,7 +1974,7 @@ function metricDifference(current: number, previous?: number, percentage = false
   return { text: `${difference > 0 ? "+" : ""}${numberFormat.format(difference)}`, direction: difference > 0 ? "up" : "down" };
 }
 
-function ResultsView({ data, onUpdate }: { data: RomaCreceData; onUpdate: (data: RomaCreceData) => void }) {
+function ResultsView({ data, onUpdate }: { data: RomaCreceData; onUpdate: (update: DataUpdate, deletedPlannedIds?: number[]) => void }) {
   const [weekOffset, setWeekOffset] = useState(0);
   const [showForm, setShowForm] = useState(false);
   const week = useMemo(() => getCalendarWeek(weekOffset), [weekOffset]);
@@ -2305,11 +2321,67 @@ export default function Home() {
   const [accessStatus, setAccessStatus] = useState<RomaCreceAccess | null>(null);
   const [accessCheck, setAccessCheck] = useState(0);
   const [syncState, setSyncState] = useState<"idle" | "saving" | "saved" | "error">("idle");
-  const [offlineAccess, setOfflineAccess] = useState(false);
+  const [syncFailure, setSyncFailure] = useState<"network" | "other">("network");
   const loadedUserId = useRef<string | null>(null);
+  // Usuaria cuyos datos ya están en pantalla (también sin conexión): a partir de ahí ninguna
+  // comprobación vuelve a mostrar «cargando», que desmontaría lo que tenga abierto.
+  const shownUserId = useRef<string | null>(null);
   const dataRef = useRef<RomaCreceData | null>(null);
+  const userRef = useRef<User | null>(null);
+  const allowedRef = useRef(false);
+  // Datos recién leídos de la nube: no hace falta volver a subirlos.
+  const cloudSnapshot = useRef<RomaCreceData | null>(null);
+  const saveInFlight = useRef(false);
+  const saveQueued = useRef(false);
+  // Hay cambios sin subir (en memoria, por si el almacenamiento del teléfono falla).
+  const dirtyRef = useRef(false);
   useEffect(() => {
     dataRef.current = data;
+    userRef.current = user;
+    allowedRef.current = Boolean(accessStatus?.allowed);
+  });
+
+  // Un solo guardado a la vez: si llega otro cambio mientras sube, se guarda al terminar.
+  // Dos guardados cruzados podían dejar en la nube la versión más vieja.
+  const flushSave = async () => {
+    const currentUser = userRef.current;
+    const snapshot = dataRef.current;
+    if (!currentUser || !allowedRef.current || !snapshot || loadedUserId.current !== currentUser.id) return;
+    if (saveInFlight.current) {
+      saveQueued.current = true;
+      return;
+    }
+    saveInFlight.current = true;
+    setSyncState("saving");
+    const deletedIds = readDeletedPlanned(currentUser.id);
+    try {
+      // Con límite de tiempo: una petición colgada no puede dejar la cola bloqueada para siempre.
+      await Promise.race([
+        saveCloudData(currentUser, snapshot, deletedIds),
+        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("timeout al guardar")), 30_000)),
+      ]);
+      forgetDeletedPlanned(currentUser.id, deletedIds);
+      const upToDate = dataRef.current === snapshot && !saveQueued.current;
+      if (upToDate) {
+        dirtyRef.current = false;
+        clearPendingSync();
+        setSyncState("saved");
+      }
+    } catch (error) {
+      console.error("No se pudieron guardar los datos en Supabase", error);
+      setSyncFailure(isNetworkError(error) ? "network" : "other");
+      setSyncState("error");
+    } finally {
+      saveInFlight.current = false;
+      if (saveQueued.current) {
+        saveQueued.current = false;
+        void flushSave();
+      }
+    }
+  };
+  const flushSaveRef = useRef(flushSave);
+  useEffect(() => {
+    flushSaveRef.current = flushSave;
   });
 
   // Sin Supabase (desarrollo y modo de revisión) no hay sesión que cargue los datos:
@@ -2342,7 +2414,7 @@ export default function Home() {
       const nextUser = session?.user ?? null;
       // Renovar el token o repetir el inicio de sesión de la misma usuaria no debe
       // reiniciar la pantalla ni tirar lo que tenga abierto.
-      if (nextUser && (event === "TOKEN_REFRESHED" || event === "USER_UPDATED" || loadedUserId.current === nextUser.id)) {
+      if (nextUser && (event === "TOKEN_REFRESHED" || event === "USER_UPDATED" || loadedUserId.current === nextUser.id || shownUserId.current === nextUser.id)) {
         setUser(sameUser(nextUser));
         return;
       }
@@ -2350,6 +2422,7 @@ export default function Home() {
       setAccessStatus(null);
       if (!session) {
         loadedUserId.current = null;
+        shownUserId.current = null;
         setData(null);
         setIsReady(true);
       } else {
@@ -2366,32 +2439,62 @@ export default function Home() {
     const load = async () => {
       // Solo la primera carga muestra la pantalla de «cargando»; las comprobaciones
       // posteriores (al volver a la app) son silenciosas para no tirar el trabajo en curso.
-      if (loadedUserId.current !== user.id) setIsReady(false);
+      if (shownUserId.current !== user.id) setIsReady(false);
       let localData: RomaCreceData | null = null;
       try {
         let access: RomaCreceAccess;
         try {
           access = await loadRomaCreceAccess();
           writeAccessCache(user.id, access);
-          if (!cancelled) setOfflineAccess(false);
         } catch (accessError) {
           // Sin red se usa el último acceso comprobado (máximo 72 h). Un «no» del servidor
           // nunca se salta: solo cuenta como falta de red un fallo de conexión.
           const cached = isNetworkError(accessError) ? readAccessCache(user.id) : null;
           if (!cached) throw accessError;
           access = cached;
-          if (!cancelled) setOfflineAccess(true);
         }
         if (cancelled) return;
         setAccessStatus(access);
         if (!access.allowed) {
           loadedUserId.current = null;
+          shownUserId.current = null;
           clearAccessCache();
           setData(null);
           return;
         }
 
-        if (loadedUserId.current === user.id) return;
+        if (loadedUserId.current === user.id) {
+          // Ya cargada: al volver a la app se relee la nube por si cambió en otro dispositivo,
+          // pero solo si aquí no hay nada sin enviar ni un guardado en marcha.
+          const before = dataRef.current;
+          if (dirtyRef.current || hasPendingSync(user.id) || saveInFlight.current) return;
+          const fresh = await loadCloudData(user).catch(() => null);
+          if (cancelled || !fresh || dataRef.current !== before || dirtyRef.current || hasPendingSync(user.id) || saveInFlight.current) return;
+          cloudSnapshot.current = fresh;
+          dataRef.current = fresh;
+          setData(fresh);
+          try {
+            window.localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+          } catch {
+            // sin espacio: los datos siguen en pantalla
+          }
+          return;
+        }
+
+        // Lo guardado en este dispositivo solo vale si es de esta usuaria: un teléfono puede
+        // pasar de un salón a otro (sesión caducada, teléfono compartido).
+        const owner = readDataOwner();
+        if (owner && owner !== user.id) {
+          window.localStorage.removeItem(STORAGE_KEY);
+          window.localStorage.removeItem(AUDIT_DRAFT_KEY);
+          window.localStorage.removeItem(REELS_STATE_KEY);
+          window.localStorage.removeItem(DELETED_PLANNED_KEY);
+          clearPendingSync();
+        }
+        // Datos de una versión anterior, sin dueña anotada y sin cambios pendientes: sirven
+        // para abrir sin conexión, pero en cuanto la nube responde manda la nube.
+        const localTrusted = localDataBelongsTo(user.id);
+
         const saved = window.localStorage.getItem(STORAGE_KEY);
         if (saved) {
           try {
@@ -2408,8 +2511,10 @@ export default function Home() {
             // Sin red: se trabaja con lo guardado en el dispositivo y NO se marca como
             // sincronizado, así no se sube nada hasta poder leer la nube.
             if (!cancelled) {
-              setData(localData);
-              setOfflineAccess(true);
+              // Si ya estaba trabajando sin conexión, se respeta lo que tiene en pantalla.
+              if (shownUserId.current !== user.id || !dataRef.current) setData(localData);
+              shownUserId.current = user.id;
+              setSyncFailure("network");
               setSyncState("error");
             }
             return;
@@ -2417,16 +2522,41 @@ export default function Home() {
           throw cloudError;
         }
         if (cancelled) return;
-        // Si hay cambios que no llegaron a la nube, mandan los del dispositivo.
-        const nextData = localData && hasPendingSync(user.id) ? localData : (cloudData ?? localData);
+        // Mientras se leía la nube pudo seguir editando sin conexión: manda lo de pantalla.
+        const localNow = shownUserId.current === user.id && dataRef.current
+          ? dataRef.current
+          : (localTrusted || hasPendingSync(user.id) ? localData : null);
+        writeDataOwner(user.id);
+        // Si hay cambios que no llegaron a la nube, mandan los del dispositivo, y lo que solo
+        // está en la nube (hecho en otro dispositivo) se conserva.
+        const pending = Boolean(localNow) && hasPendingSync(user.id);
+        const nextData = pending && localNow
+          ? mergePendingData(localNow, cloudData, readDeletedPlanned(user.id))
+          : (cloudData ?? localNow);
         loadedUserId.current = user.id;
+        shownUserId.current = user.id;
+        cloudSnapshot.current = pending ? null : cloudData;
+        dataRef.current = nextData;
         setData(nextData);
-        if (nextData) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextData));
+        if (nextData) {
+          try {
+            window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextData));
+          } catch {
+            // sin espacio: los datos siguen en pantalla
+          }
+        }
         setSyncState(cloudData ? "saved" : "idle");
+        if (!cloudData && nextData) {
+          // Hay datos aquí y nada en la nube: se suben ahora aunque la pantalla no cambie.
+          dirtyRef.current = true;
+          markPendingSync(user.id);
+          window.setTimeout(() => void flushSaveRef.current(), 700);
+        }
       } catch (error) {
         console.error("No se pudo comprobar el acceso de RomaCrece", error);
         if (!cancelled) {
           loadedUserId.current = null;
+          shownUserId.current = null;
           setData(null);
           setAccessStatus({
             allowed: false,
@@ -2463,47 +2593,69 @@ export default function Home() {
 
   useEffect(() => {
     if (!user || !accessStatus?.allowed || !data || loadedUserId.current !== user.id) return;
-    setSyncState("saving");
-    const timer = window.setTimeout(() => {
-      saveCloudData(user, data)
-        .then(() => {
-          if (dataRef.current === data) clearPendingSync();
-          setSyncState("saved");
-        })
-        .catch((error) => {
-          console.error("No se pudieron guardar los datos en Supabase", error);
-          setSyncState("error");
-        });
-    }, 650);
+    if (cloudSnapshot.current === data) return;
+    const timer = window.setTimeout(() => void flushSaveRef.current(), 650);
     return () => window.clearTimeout(timer);
   }, [accessStatus?.allowed, data, user]);
 
-  const completeOnboarding = (nextData: RomaCreceData) => {
-    if (user) markPendingSync(user.id);
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextData));
-    setData(nextData);
-    setEditingAudit(false);
-    setActiveView("auditoria");
-  };
+  // Un guardado que falló se reintenta solo: al volver la red, al volver a la app y cada
+  // medio minuto mientras siga pendiente.
+  useEffect(() => {
+    if (!user || syncState !== "error") return;
+    const retry = () => {
+      if (document.visibilityState !== "visible") return;
+      // Si arrancó sin red todavía no se leyó la nube: primero hay que leerla (y unir los cambios).
+      if (loadedUserId.current !== user.id) setAccessCheck((current) => current + 1);
+      else if (dirtyRef.current || hasPendingSync(user.id)) void flushSaveRef.current();
+    };
+    const interval = window.setInterval(retry, 30_000);
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [syncState, user]);
 
-  const updateData = (nextData: RomaCreceData) => {
-    if (user) markPendingSync(user.id);
+  const updateData = (update: DataUpdate, deletedPlannedIds: number[] = []) => {
+    const current = dataRef.current;
+    const nextData = typeof update === "function" ? (current ? update(current) : null) : update;
+    if (!nextData) return;
+    if (user) {
+      markPendingSync(user.id);
+      // Solo se borra de la nube lo que la usuaria borró con el botón, nunca «lo que falta».
+      addDeletedPlanned(user.id, deletedPlannedIds);
+    }
+    dirtyRef.current = true;
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextData));
     } catch {
       // Sin espacio en el dispositivo: los datos siguen en pantalla y se envían a la nube.
     }
+    // Se anota ya: dos cambios seguidos (o una respuesta de IA que llega tarde) parten de aquí.
+    dataRef.current = nextData;
     setData(nextData);
   };
 
+  const completeOnboarding = (nextData: RomaCreceData) => {
+    // Al actualizar la auditoría solo cambian el negocio, las respuestas y la puntuación:
+    // ideas, calendario, resultados y análisis se conservan.
+    updateData({ ...(dataRef.current ?? {}), ...nextData });
+    setEditingAudit(false);
+    setActiveView("auditoria");
+  };
+
   const signOut = async () => {
-    if (user && hasPendingSync(user.id)
+    if (user && (hasPendingSync(user.id) || hasPendingReels(readReelsState()))
       && !window.confirm("Tienes cambios que todavía no llegaron a la nube. Si sales ahora se pierden. ¿Salir de todos modos?")) {
       return;
     }
     await supabase?.auth.signOut();
     window.localStorage.removeItem(STORAGE_KEY);
     window.localStorage.removeItem(AUDIT_DRAFT_KEY);
+    window.localStorage.removeItem(REELS_STATE_KEY);
+    window.localStorage.removeItem(DELETED_PLANNED_KEY);
     clearAccessCache();
     clearPendingSync();
     setAccessStatus(null);
@@ -2521,6 +2673,8 @@ export default function Home() {
     const existingPlan = (data.plannedItems ?? []).some((item) =>
       item.sourceIdeaId === idea.id && isPlannedForWeek(item, weekStart, 0));
     if (existingPlan) {
+      // Ya estaba en el calendario: se guardan igualmente los cambios hechos en el editor.
+      updateData({ ...data, ideas: (data.ideas ?? []).map((item) => (item.id === idea.id ? { ...item, ...idea } : item)) });
       setActiveView("planificador");
       return;
     }
@@ -2529,7 +2683,8 @@ export default function Home() {
       week: 0,
       weekStart,
       sourceIdeaId: idea.id,
-      day: 3,
+      // Hoy (0 = lunes): antes caía siempre en jueves, aunque ya hubiera pasado.
+      day: (new Date().getDay() + 6) % 7,
       time: "19:00",
       format: idea.format,
       title: idea.title,
@@ -2560,7 +2715,7 @@ export default function Home() {
     return <AccessBlocked access={accessStatus} onRetry={retryAccess} onSignOut={signOut} />;
   }
   if (!data) return <Onboarding onComplete={completeOnboarding} />;
-  if (editingAudit) return <Onboarding initialData={data} onComplete={completeOnboarding} />;
+  if (editingAudit) return <Onboarding initialData={data} onComplete={completeOnboarding} onCancel={() => setEditingAudit(false)} />;
 
   return (
     <main className="app-shell">
@@ -2579,7 +2734,9 @@ export default function Home() {
         <div className={`sync-indicator ${syncState}`} role="status">
           {syncState === "saving" && "Guardando…"}
           {syncState === "saved" && "Guardado en la nube"}
-          {syncState === "error" && (offlineAccess ? "Sin conexión · tus cambios se enviarán al volver" : "Sin conexión · guardado local")}
+          {syncState === "error" && (syncFailure === "network"
+            ? "Sin conexión · tus cambios se enviarán al volver"
+            : "No pudimos guardar en la nube · guardado en este teléfono, lo reintentamos")}
         </div>
         <div className="view-stage" id="contenido" tabIndex={-1} key={activeView}>
           {activeView === "inicio" && <HomeView data={data} onNavigate={setActiveView} onUpdate={updateData} />}

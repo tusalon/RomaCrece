@@ -570,6 +570,7 @@ export function generateFreeWeeklyPlan(
   const goalRotation = weeklyGoalRotation[settings.goal];
   const newIdeas: ContentIdea[] = [];
   const newItems: PlannedContent[] = [];
+  const usedIdeaIds = new Set((data.ideas ?? []).map((idea) => idea.id));
 
   daysToPlan.forEach((day, index) => {
     const goal = goalRotation[index % goalRotation.length];
@@ -582,7 +583,14 @@ export function generateFreeWeeklyPlan(
       idea = generateContentIdea(data.business, goal, seed * 10 + index + attempt);
       attempt += 1;
     }
-    if (!reusedIdea) newIdeas.push(idea);
+    if (!reusedIdea) {
+      // El id es propio de cada idea: al reintentar con otra semilla podía coincidir con el de la siguiente.
+      let id = seed * 10 + index;
+      while (usedIdeaIds.has(id)) id += 10;
+      usedIdeaIds.add(id);
+      idea = { ...idea, id };
+      newIdeas.push(idea);
+    }
     usedTitles.add(idea.title);
 
     newItems.push({
