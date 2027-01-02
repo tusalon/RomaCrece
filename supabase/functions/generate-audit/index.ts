@@ -1,7 +1,7 @@
 import { GoogleGenAI } from "npm:@google/genai@2.13.0";
 import { createClient } from "npm:@supabase/supabase-js@2.110.8";
 import { evaluateSubscription } from "../_shared/subscription-access.ts";
-import { AI_LIMIT_MESSAGE, clip, clipJson, takeAiQuota } from "../_shared/ai-limits.ts";
+import { AI_LIMIT_MESSAGE, clip, clipJson, refundAiQuota, takeAiQuota } from "../_shared/ai-limits.ts";
 
 const allowedOrigins = new Set([
   "https://tusalon.github.io",
@@ -323,6 +323,7 @@ ${JSON.stringify(metricsMemory.data ?? [])}
     return json(request, { analysis, cached: false });
   } catch (error) {
     console.error("Gemini audit failed", error instanceof Error ? error.message : error);
+    await refundAiQuota(admin, membership.negocio_id, "audit");
     const failure = geminiErrorResponse(error);
     return json(request, { error: failure.error, code: failure.code }, failure.status);
   }

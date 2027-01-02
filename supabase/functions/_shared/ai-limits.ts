@@ -19,6 +19,12 @@ export async function takeAiQuota(admin: SupabaseClient, negocioId: string, kind
   return data === true;
 }
 
+/** Devuelve el uso cuando la generación falló. Si la base falla, solo queda anotado. */
+export async function refundAiQuota(admin: SupabaseClient, negocioId: string, kind: keyof typeof AI_DAILY_LIMITS): Promise<void> {
+  const { error } = await admin.rpc("romacrece_refund_ai_quota", { p_negocio: negocioId, p_kind: kind });
+  if (error) console.error("No se pudo devolver el uso de IA", error);
+}
+
 /** Recorta un texto que llega del navegador antes de meterlo en un prompt. */
 export const clip = (value: unknown, max: number) => String(value ?? "").slice(0, max);
 

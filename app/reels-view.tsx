@@ -17,6 +17,7 @@ import {
   writeReelsState,
   type ReelsState,
 } from "./reels-picks.ts";
+import { isNetworkError } from "./offline-state";
 import { sendReelPicks } from "./reels-sync";
 
 // Cuenta de Instagram de RservasRoma con la que colaboran los reels «solo». Cámbiala aquí si cambia.
@@ -30,7 +31,24 @@ const CATEGORY_LABEL: Record<ReelCategory, string> = {
 };
 const CATEGORIES = Object.keys(CATEGORY_LABEL) as ReelCategory[];
 
-type SyncLabel = "idle" | "sending" | "sent" | "waiting";
+type SyncLabel = "idle" | "sending" | "sent" | "saved" | "waiting" | "failed";
+// Elección guardada pero aviso sin salir: se vuelve a pedir al abrir la sección o al volver la red.
+const NOTICE_PENDING_KEY = "romacrece:reels-notice-pending:v1";
+const noticePending = () => {
+  try {
+    return window.localStorage.getItem(NOTICE_PENDING_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+const setNoticePending = (pending: boolean) => {
+  try {
+    if (pending) window.localStorage.setItem(NOTICE_PENDING_KEY, "1");
+    else window.localStorage.removeItem(NOTICE_PENDING_KEY);
+  } catch {
+    // sin almacenamiento: se reintentará al marcar otro reel
+  }
+};
 
 function useCopy() {
   const [copied, setCopied] = useState<string | null>(null);
@@ -79,20 +97,25 @@ export function ReelsSection({ salon, instagram, canSync }: { salon: string; ins
 
   // Envía lo pendiente: al marcar, al volver la conexión y al abrir la sección.
   const flush = async () => {
-    if (!canSync || inFlight.current || !hasPendingReels(stateRef.current)) return;
+    const retryNotice = !hasPendingReels(stateRef.current) && noticePending();
+    if (!canSync || inFlight.current || (!hasPendingReels(stateRef.current) && !retryNotice)) return;
     inFlight.current = true;
     setSync("sending");
     const payload = pendingPayload(stateRef.current);
     let sentOk = false;
     try {
-      await sendReelPicks(payload);
+      const { notified } = await sendReelPicks(payload);
       // markSent solo da por enviado lo que iba en este envío; lo marcado mientras tanto sigue pendiente.
       const next = markSent(stateRef.current, payload);
       update(next);
-      setSync(hasPendingReels(next) ? "waiting" : "sent");
+      // Solo hace falta aviso si queda algún reel marcado.
+      const needsNotice = Object.keys(next.picks).length > 0 && !notified && (payload.picks.length > 0 || retryNotice);
+      setNoticePending(needsNotice);
+      setSync(hasPendingReels(next) ? "waiting" : notified ? "sent" : needsNotice ? "saved" : "idle");
       sentOk = true;
-    } catch {
-      setSync("waiting");
+    } catch (error) {
+      // «Sin conexión» solo cuando de verdad es la red; un rechazo del servidor no se arregla esperando.
+      setSync(isNetworkError(error) ? "waiting" : "failed");
     } finally {
       inFlight.current = false;
     }
@@ -121,13 +144,15 @@ export function ReelsSection({ salon, instagram, canSync }: { salon: string; ins
       <div className="reels-head">
         <p>
           <Clapperboard size={16} aria-hidden="true" /> 30 guiones con tomas y texto para publicar. Marca los que quieras hacer y te
-          ayudamos a prepararlos: Raudael recibe un aviso con tu salón y tu WhatsApp.
+          ayudamos a prepararlos: el equipo de RservasRoma recibe un aviso con tu salón y tu WhatsApp.
         </p>
         <p className="reels-status" role="status" aria-live="polite">
           {pickedCount > 0 && `${pickedCount} ${pickedCount === 1 ? "elegido" : "elegidos"}`}
           {sync === "sending" && " · enviando…"}
           {sync === "sent" && " · aviso enviado"}
+          {sync === "saved" && " · guardado; el aviso saldrá en cuanto sea posible"}
           {sync === "waiting" && " · se enviará al volver la conexión"}
+          {sync === "failed" && " · no pudimos enviarlo; inténtalo más tarde"}
         </p>
       </div>
 

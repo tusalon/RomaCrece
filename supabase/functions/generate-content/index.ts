@@ -1,7 +1,7 @@
 import { GoogleGenAI } from "npm:@google/genai@2.13.0";
 import { createClient } from "npm:@supabase/supabase-js@2.110.8";
 import { evaluateSubscription } from "../_shared/subscription-access.ts";
-import { AI_LIMIT_MESSAGE, takeAiQuota } from "../_shared/ai-limits.ts";
+import { AI_LIMIT_MESSAGE, refundAiQuota, takeAiQuota } from "../_shared/ai-limits.ts";
 
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const goals = new Set(["Atraer", "Educar", "Vender", "Fidelizar"]);
@@ -125,10 +125,6 @@ Deno.serve(async (request: Request) => {
   const count = Math.max(1, Math.min(5, Number(payload.count) || 1));
   if (!goal) return json(request, { error: "Elige primero el objetivo del contenido.", code: "invalid_goal" }, 400);
 
-  if (!(await takeAiQuota(admin, membership.negocio_id, "content"))) {
-    return json(request, { error: AI_LIMIT_MESSAGE, code: "daily_limit" }, 429);
-  }
-
   const { data: business, error: businessError } = await admin
     .from("businesses")
     .select("id,name,category,city,objective,instagram")
@@ -137,6 +133,11 @@ Deno.serve(async (request: Request) => {
     .limit(1)
     .maybeSingle();
   if (businessError || !business) return json(request, { error: "Completa primero la auditoría de tu negocio.", code: "business_missing" }, 400);
+
+  // El uso se descuenta cuando ya se sabe que hay negocio, y se devuelve si Gemini falla.
+  if (!(await takeAiQuota(admin, membership.negocio_id, "content"))) {
+    return json(request, { error: AI_LIMIT_MESSAGE, code: "daily_limit" }, 429);
+  }
 
   const [auditResponse, analysisResponse, ideasResponse, planResponse, metricsResponse] = await Promise.all([
     admin.from("audit_snapshots").select("answers,recommendations,score").eq("business_id", business.id).order("audited_at", { ascending: false }).limit(1).maybeSingle(),
@@ -219,6 +220,7 @@ ${JSON.stringify(metrics)}
     return json(request, { ideas: nextIdeas, memorySignals });
   } catch (error) {
     console.error("Gemini content generation failed", error instanceof Error ? error.message : error);
+    await refundAiQuota(admin, membership.negocio_id, "content");
     const failure = geminiFailure(error);
     return json(request, { error: failure.error, code: failure.code }, failure.status);
   }

@@ -767,8 +767,9 @@ function HomeView({ data, onNavigate, onUpdate }: { data: RomaCreceData; onNavig
         <div>
           <h1>{greeting()}, {data.business.name}</h1>
           <p>
-            Tu objetivo es {data.business.objective.toLowerCase()}. Hoy tienes una
-            oportunidad clara para fortalecer tu presencia digital.
+            {data.business.objective === "Otro objetivo"
+              ? "Aquí tienes tu siguiente paso para esta semana."
+              : `Tu objetivo es ${data.business.objective.toLowerCase()}. Aquí tienes tu siguiente paso para esta semana.`}
           </p>
         </div>
         <button className="primary-button" onClick={() => onNavigate("ideas")}>
@@ -1286,28 +1287,30 @@ function IdeaModal({
         </div>
         <div className="editor-grid">
           <div className="editor-field">
-            <label>Gancho</label>
-            <textarea value={hook} onChange={(event) => setHook(event.target.value)} />
+            <label htmlFor="idea-hook">Gancho</label>
+            <textarea id="idea-hook" value={hook} onChange={(event) => setHook(event.target.value)} />
           </div>
           <div className="editor-field">
-            <label>Guion</label>
+            <label htmlFor="idea-script">Guion</label>
             <textarea
+              id="idea-script"
               className="tall"
               value={script}
               onChange={(event) => setScript(event.target.value)}
             />
           </div>
           <div className="editor-field">
-            <label>Caption sugerido</label>
+            <label htmlFor="idea-caption">Caption sugerido</label>
             <textarea
+              id="idea-caption"
               className="tall"
               value={caption}
               onChange={(event) => setCaption(event.target.value)}
             />
           </div>
           <div className="editor-field">
-            <label>Hashtags</label>
-            <textarea value={hashtags} onChange={(event) => setHashtags(event.target.value)} />
+            <label htmlFor="idea-hashtags">Hashtags</label>
+            <textarea id="idea-hashtags" value={hashtags} onChange={(event) => setHashtags(event.target.value)} />
           </div>
         </div>
         <section className="idea-learning" aria-label="Enseñar a RomaCrece sobre esta idea">
@@ -1476,7 +1479,6 @@ function IdeasView({ data, onPlan, onUpdate }: { data: RomaCreceData; onPlan: (i
             </p>
           </div>
         </div>
-        <span>Actualizado hoy</span>
       </section>
 
       {generationError && <div className="content-generation-error" role="alert"><AlertCircle size={17} /> {generationError}</div>}
@@ -1496,7 +1498,7 @@ function IdeasView({ data, onPlan, onUpdate }: { data: RomaCreceData; onPlan: (i
                 </span>
                 <div className="idea-score">
                   <Sparkles size={13} />
-                  Recomendada para ti
+                  {idea.feedback === "useful" ? "Te gustó" : idea.saved ? "Guardada" : "Idea para tu salón"}
                 </div>
                 <button
                   className={`save-idea ${isSaved ? "saved" : ""}`}
@@ -2402,6 +2404,16 @@ export default function Home() {
   useEffect(() => {
     window.scrollTo({ top: 0 });
   }, [activeView]);
+
+  // El menú del móvil se cierra con Escape, como los diálogos.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [mobileOpen]);
 
   useEffect(() => {
     if (!supabase || isLocalAuditPreview) return;
