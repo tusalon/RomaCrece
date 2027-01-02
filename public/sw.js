@@ -1,13 +1,16 @@
 // RomaCrece sin conexión: guarda la app (HTML, JS, CSS, iconos) para poder abrirla sin internet.
 // Los datos de la usuaria no pasan por aquí: Supabase es otro origen y no se toca.
-const CACHE = "romacrece-shell-v1";
+const PREFIX = "romacrece-shell-";
+const CACHE = `${PREFIX}v1`;
+const fromCache = (request) => caches.open(CACHE).then((cache) => cache.match(request));
 
 self.addEventListener("install", () => self.skipWaiting());
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      // Solo las cachés viejas de RomaCrece: el dominio se comparte con otras webs.
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith(PREFIX) && key !== CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
@@ -22,18 +25,22 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put("./", copy));
+          // Solo se guarda una página buena de la app: nunca un 404, un 500 ni una redirección
+          // (portal de wifi), que después se abrirían «sin conexión» en lugar de RomaCrece.
+          if (response.ok && !response.redirected) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put("./", copy));
+          }
           return response;
         })
-        .catch(() => caches.match("./").then((cached) => cached ?? Response.error())),
+        .catch(() => fromCache("./").then((cached) => cached ?? Response.error())),
     );
     return;
   }
 
   // Archivos de la app (llevan hash en el nombre): primero lo guardado, y se refresca en segundo plano.
   event.respondWith(
-    caches.match(request).then((cached) => {
+    fromCache(request).then((cached) => {
       const network = fetch(request)
         .then((response) => {
           if (response.ok) {

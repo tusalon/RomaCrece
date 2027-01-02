@@ -113,14 +113,23 @@ Deno.serve(async (request: Request) => {
         if (noteError) return json(request, { error: "No pudimos guardar tu nota. Inténtalo otra vez.", code: "save_failed" }, 500);
       }
     }
+  }
 
-    const { data: pending } = await admin.from("romacrece_reel_picks").select("id,reel_title,note")
-      .eq("negocio_id", membership.negocio_id).is("notified_at", null);
-    const topic = Deno.env.get("NTFY_REELS_TOPIC");
-    if (topic && pending?.length) {
-      const { data: salon } = await admin.from("negocios").select("*").eq("id", membership.negocio_id).maybeSingle();
-      const name = clean(salon?.nombre ?? salon?.name ?? "Salón sin nombre", 80);
-      const phone = clean(salon?.whatsapp ?? salon?.telefono ?? "sin WhatsApp", 30);
+  // El aviso se intenta en cada llamada, también cuando no llega nada nuevo: así un aviso que
+  // falló (ntfy caído) sale en el siguiente intento de la app.
+  const { data: pending, error: pendingError } = await admin.from("romacrece_reel_picks").select("id,reel_title,note")
+    .eq("negocio_id", membership.negocio_id).is("notified_at", null);
+  if (pendingError) console.error("No se pudieron leer los reels sin avisar", pendingError);
+  const topic = Deno.env.get("NTFY_REELS_TOPIC");
+  if (!topic) console.error("Falta NTFY_REELS_TOPIC: los avisos de reels no se están enviando");
+  if (topic && pending?.length) {
+    const { data: salon, error: salonError } = await admin.from("negocios").select("*").eq("id", membership.negocio_id).maybeSingle();
+    if (salonError || !salon) {
+      // Sin los datos del salón el aviso no sirve: se deja pendiente en vez de darlo por enviado.
+      console.error("No se pudo leer el salón para el aviso de reels", salonError);
+    } else {
+      const name = clean(salon.nombre ?? salon.name ?? "Salón sin nombre", 80);
+      const phone = clean(salon.whatsapp ?? salon.telefono ?? "sin WhatsApp", 30);
       const lines = pending.map((row) => `• ${row.reel_title}${row.note ? ` (${row.note})` : ""}`);
       try {
         const response = await fetch("https://ntfy.sh", {
@@ -137,6 +146,8 @@ Deno.serve(async (request: Request) => {
         if (response.ok) {
           await admin.from("romacrece_reel_picks").update({ notified_at: new Date().toISOString() }).in("id", pending.map((row) => row.id));
           notified = true;
+        } else {
+          console.error("ntfy rechazó el aviso de reels", response.status);
         }
       } catch (error) {
         console.error("ntfy no respondió", error);
